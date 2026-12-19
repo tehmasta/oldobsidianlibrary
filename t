@@ -1,5 +1,6 @@
 -- I know the script isn't very optimized in a lot of areas. I started making this script with zero coding experience and learned as I was making it.
 -- support permanently discontinued as of 11/5/26, but most of the script should still function for a long time unless the devs actually do something. (they never do)
+-- tehmasta fork: event arena support (korrupted klaus / north pole, winterfall + aurora phase), unlisted arena detection, force dungeon override.
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -496,7 +497,7 @@ SetGlobal("setting up auto execute")
 if EF.Queue then
     local FileName = "JDRS/AutoExecute"
     if isfile(FileName) then
-        EF.Queue([[loadstring(game:HttpGet("https://raw.githubusercontent.com/Veltrinix/oldobsidianlibrary/main/t"))()]])
+        EF.Queue([[loadstring(game:HttpGet("https://raw.githubusercontent.com/tehmasta/oldobsidianlibrary/main/t"))()]])
         SV.AlreadyQueued = true
     end
 end
@@ -523,6 +524,12 @@ local IsWorld = false
 local IsMainMenu = false
 local IsDungeon = false
 local IsTower = false
+
+-- hard-code event arena places here once you know them, format: ["place id"] = mission id
+-- the print IDs button in the general tab will give you both numbers
+local CustomArenas = {
+    -- ["0000000000"] = 17,
+}
 
 local Locations = {
     MainMenu = {
@@ -598,7 +605,7 @@ local Locations = {
         ["75540798045662"] = 45, -- kraken arena
         ["18567068844"] = 44, -- vane arena
         ["5862277651"] = 22, -- fallen anrea
-        ["4526768588"] = 17 -- klaus arena
+        ["4526768588"] = 17 -- klaus arena / north pole
     },
     Towers = {
         ["5703353651"] = 21, -- tower 1
@@ -608,10 +615,13 @@ local Locations = {
         ["10795158121"] = 34, -- tower 5
         ["15121292578"] = 43, -- tower 6
         ["14400549310"] = 39, -- celestial tower
-        ["13988110964"] = 38 -- infinite tower
+        ["13988110964"] = 38, -- infinite tower
         --["130171241672058"] = 56 -- og tower
     }
 }
+for Place, Mission in CustomArenas do
+    Locations.EventDungeons[Place] = Mission
+end
 if Locations.MainMenu[StringPlaceID] then
     IsMainMenu = true
     print("JDRS: player in main menu")
@@ -639,6 +649,35 @@ if not (IsWorld or IsMainMenu) then
     ISV.CurrentDungeonID = Locations.EventDungeons[StringPlaceID] or Locations.Dungeons[StringPlaceID] or Locations.Towers[StringPlaceID] or nil
 end
 Locations = nil
+
+-- || UNLISTED EVENT ARENA DETECTION ||
+-- event arenas (north pole / korrupted klaus, winterfall / aurora) are real missions but they are not always in the
+-- place table above. a real mission always has a MissionId attribute and a MissionObjects folder, a hub never has
+-- either, so this is safe to use as a fallback.
+if not (IsDungeon or IsMainMenu) then
+    local ArenaWait = os.clock() + 8
+    repeat
+        if Workspace:GetAttribute("MissionId") and Workspace:FindFirstChild("MissionObjects") then
+            IsWorld = false
+            IsDungeon = true
+            IsEventDungeon = true
+            print("JDRS: player is in an unlisted event arena")
+            break
+        end
+        task.wait(0.25)
+    until os.clock() > ArenaWait
+end
+
+-- || MANUAL OVERRIDE ||
+if _G.ForceDungeon then
+    _G.ForceDungeon = nil -- consumed so it doesn't leak into the next teleport
+    IsWorld = false
+    IsMainMenu = false
+    IsDungeon = true
+    IsEventDungeon = true
+    ISV.CurrentDungeonID = ISV.CurrentDungeonID or 17
+    print("JDRS: forced dungeon mode is active")
+end
 
 SetGlobal("request message")
 local function RequestMessage(WebsiteLink, MessageContent, HighRiskRequest)
@@ -892,6 +931,17 @@ local function IsMissionOver()
     return Workspace:GetAttribute("MissionCleared") or false
 end
 
+SetGlobal("event boss name check")
+local EventBossKeywords = { "boss", "winterfall", "aurora", "borealis", "dragon", "klaus", "santa" }
+local function IsEventBossName(Name)
+    local LowerName = string.lower(tostring(Name))
+    for _, Keyword in EventBossKeywords do
+        if string.find(LowerName, Keyword, 1, true) then
+            return true
+        end
+    end
+end
+
 SetGlobal("check for avoid mobs")
 local function CheckForAvoidMobs()
     if IsDungeon and not SV.CanRequire then
@@ -904,12 +954,23 @@ local function CheckForAvoidMobs()
             if SV.PartyRaidID == 24 then AvoidMobs["CorruptedGreaterTree"] = true end -- World 5
             if SV.PartyRaidID == 25 then AvoidMobs["BOSSKrakenMain"] = true; AvoidMobs["DavyJones"] = true; AvoidMobs["Nautilus"] = true; AvoidMobs["PirateCrab"] = true end -- World 6
             if SV.PartyRaidID == 26 then AvoidMobs["HadesCerberus"] = true; AvoidMobs["SentryOfCerberus"] = true; AvoidMobs["MinotaurDungeonBoss"] = true end -- World 7
-            if SV.PartyRaidID == 28 then AvoidMobs["BOSSEvilSanta"] = true end -- North Pole 
+            if SV.PartyRaidID == 28 then AvoidMobs["BOSSEvilSanta"] = true end -- North Pole
             if SV.PartyRaidID == 32 then AvoidMobs["RustyCommander"] = true; AvoidMobs["AetherKing"] = true end -- World 9
             if SV.PartyRaidID == 41 then AvoidMobs["MiniBossCrystalWeaver"] = true; AvoidMobs["DungeonBOSSCrystalWolf"] = true; AvoidMobs["BOSSKandrix"] = true end -- World 10
             if SV.PartyRaidID == 44 then AvoidMobs["EVENTBOSSVane"] = true; AvoidMobs["BOSSDarkriseDarkDragon"] = true end -- Vane's Lair
             if SV.PartyRaidID == 45 then AvoidMobs["EVENTBOSSKraken"] = true; AvoidMobs["EVENTBOSSDavyJones"] = true end -- The Depths
             if SV.PartyRaidID == 46 then AvoidMobs["EVENTBOSSCupid"] = true end -- Cradle of Hearts
+            -- event arenas: korrupted klaus, winterfall and its aurora phase
+            if IsEventDungeon or SV.PartyRaidID == 17 or SV.PartyRaidID == 28 then
+                AvoidMobs["BOSSEvilSanta"] = true
+            end
+            if IsEventDungeon then
+                for _, Mob in Mobs:GetChildren() do
+                    if IsEventBossName(Mob.Name) then
+                        AvoidMobs[Mob.Name] = true
+                    end
+                end
+            end
         end)
         if not Success then
             SaveErrorToFile("BOSS MOBS", Result)
@@ -1050,6 +1111,28 @@ local function MobScanner()
                     end
                 end
             end)
+            -- event arenas: phase bosses spawn as brand new models (winterfall -> aurora / borealis),
+            -- so anything that looks like a boss gets forced back in as a priority target
+            if IsEventDungeon then
+                task.spawn(function()
+                    while not KillSwitch do
+                        for _, Mob in Mobs:GetChildren() do
+                            if IsEventBossName(Mob.Name) then
+                                if SV.CanRequire then
+                                    if not ISV.MobTable[Mob] then
+                                        ISV.MobTable[Mob] = {Priority = true}
+                                        IsAliveMobs += 1
+                                        print("JDRS: event boss picked up:", Mob.Name)
+                                    end
+                                else
+                                    AvoidMobs[Mob.Name] = true
+                                end
+                            end
+                        end
+                        task.wait(1)
+                    end
+                end)
+            end
             if SV.CanRequire then
                 local rMob = require(SMobs)
                 local BigNumber = math.huge
@@ -1571,7 +1654,7 @@ local function RejoinLastDungeon(DoRejoin)
             else
                 delfile(RejoinFileName)
                 if IsEventDungeon then
-                    ReplayDungeonLoop(ISV.CurrentDungeonID, 1)
+                    ReplayDungeonLoop(ISV.CurrentDungeonID or ISV.MissionId, 1)
                 elseif IsDungeon then
                     ReplayDungeonLoop(ISV.CurrentDungeonID, 6)
                 elseif IsTower then
@@ -3128,7 +3211,7 @@ local GenTab = Window:AddTab({
 if IsMainMenu or IsWorld then
     GenTab:UpdateWarningBox({
         Title = "Warning",
-        Text = "Script functionality is heavily limited when outside of dungeons. Most functions have been entirely disabled for your safety.\nNO LONGER RECEIVING UPDATES AS OF 11/5/26",
+        Text = "Script functionality is heavily limited when outside of dungeons. Most functions have been entirely disabled for your safety.\nNO LONGER RECEIVING UPDATES AS OF 11/5/26\nIf the script doesn't recognise the place you're in, use the force dungeon mode button.",
         IsNormal = false,
         Visible = true,
         LockSize = true
@@ -3170,6 +3253,49 @@ CreateToggles({
     { "DodgeLethalToggle", Text = "Dodge lethal damage", Tooltip = "Melee classes only. Some attacks may automatically be dodged even when turned off.", Tab = ThirdTab },
     { "AutoPrestigeToggle", Text = "Auto prestige", Tooltip = "When you reach level 160 the script will teleport you to world 1, prestige, and then go to crabby crusade.", Tab = ThirdTab }
 })
+
+local ForceDungeonConfirm
+FirstTab:AddButton({
+    Text = "Force dungeon mode",
+    Tooltip = "Use when the script doesn't recognise the place you're in (e.g. a new event arena).\nPress once, then again within 5 seconds to confirm. The script reloads, treats this place as a dungeon, and turns on killaura, farming, chests and restart by itself.\nOnly use it where there is actually something to kill.",
+    Func = function()
+        if not ForceDungeonConfirm or (time() - ForceDungeonConfirm) > 5 then
+            ForceDungeonConfirm = time()
+            Library:Notify("Press \"Force dungeon mode\" again within 5 seconds to confirm", 5)
+            return
+        end
+        ForceDungeonConfirm = nil
+        local Lib = Library
+        _G.ForceDungeon = true
+        _G.ForceDungeonAutoStart = true
+        KillSwitch = true
+        task.spawn(function()
+            pcall(CleanUpScript)
+            task.wait(2)
+            local Ok, Err = pcall(function()
+                loadstring(game:HttpGet("https://raw.githubusercontent.com/tehmasta/oldobsidianlibrary/main/t"))()
+            end)
+            if not Ok then
+                _G.ForceDungeon = nil
+                _G.ForceDungeonAutoStart = nil
+                pcall(function() Lib:Notify("Reload failed: " ..tostring(Err), 10) end)
+            end
+        end)
+    end
+})
+FirstTab:AddButton({
+    Text = "Print place / mission IDs",
+    Tooltip = "Copies the current place id and mission id to your clipboard and prints them. Send these to get proper support for a new arena instead of relying on the generic sweep.",
+    Func = function()
+        local Info = string.format("place: %s | mission: %s", tostring(game.PlaceId), tostring(Workspace:GetAttribute("MissionId")))
+        print("JDRS: " ..Info)
+        if setclipboard then
+            setclipboard(Info)
+        end
+        Library:Notify("Copied: " ..Info, 10)
+    end
+})
+
 SecondTab:AddLabel("Account for ping", true)
 SecondTab:AddSlider("PingSlider", {
     Text = "Ping",
@@ -3292,6 +3418,11 @@ FirstTab:AddToggle("CollectBuffToggle", {
     Default = false,
     Tooltip = "Pick buffs from the dropdown menu below that the script will pick up"
 })
+FirstTab:AddToggle("KlausDodgeToggle", {
+    Text = "Dodge event boss attacks",
+    Default = true,
+    Tooltip = "Teleports above the arena for lethal boss attacks. Known attacks dodge on a tuned timer, anything it doesn't recognise is still dodged with a short delay so an unnamed phase boss doesn't kill you.\nTurn off if your damage feels low - it costs some DPS."
+})
 FirstTab:AddDropdown("OrbBuffDropdown", {
     Values = {
         DamageBuffOrb = "Damage Boost",
@@ -3333,8 +3464,8 @@ SecondTab:AddDropdown("EventBossDropdown", {
             task.wait(1)
             if GetLeaderboardScore(ChangedValue, TotalLabel, DailyLabel, TotalAllowed, DailyAllowed, true) then
                 Library:Notify("Event boss clear limit reached.", 999999999)
-                local TempStop = true
-                local CanTarget = false
+                TempStop = true
+                CanTarget = false
             end
         end
     end
@@ -5672,6 +5803,21 @@ if not IsMainMenu then
         end
     end)
 end
+if _G.ForceDungeonAutoStart then
+    _G.ForceDungeonAutoStart = nil
+    task.spawn(function()
+        local Start = time() + 60
+        repeat task.wait(0.5) until Class or time() > Start
+        if Class then
+            for _, Name in { "KillauraToggle", "AutoProgressToggle", "CollectChestToggle", "CollectDropToggle", "ReplayMissionToggle" } do
+                pcall(function() Toggles[Name]:SetValue(true) end)
+            end
+            Library:Notify("Forced mode active, killaura and farming started", 8)
+        else
+            Library:Notify("Class data didn't load, turn killaura on manually", 8)
+        end
+    end)
+end
 if IsDungeon then
     local PetKillaura
     local PetKillauraChanged
@@ -5843,7 +5989,7 @@ if IsDungeon then
             DodgeAttacks = true 
             local Success, Result = pcall(function()
                 local LingeringMobAttacks = {
-                    "FireBase", "FireRings", "PoisonRings", "PoisonMeteorSpecialMedium", "MeteorSpecialSuper"
+                    "FireBase", "FireRings", "PoisonRings", "PoisonMeteorSpecialMedium", "PoisonSpecialSuper"
                 }
                 local LethalAttacks = {
                     ["DownwardIceFire"] = {AttackLength = 5.9, Delay = 1.5, AttackName = "downward ice"},
@@ -5933,6 +6079,68 @@ end -- for unloaded general tab
 if not SV.EventTab then -- for unloaded event tab
 SetGlobal("event stuff")
 if IsDungeon then
+    Toggles.KlausDodgeToggle:OnChanged(function(ChangedValue) -- dodge event boss attacks
+        if not ChangedValue then
+            SV.DodgeKlaus = nil
+            return
+        end
+        SV.DodgeKlaus = true
+        task.spawn(function()
+            local KnownAttacks = {
+                { "LaserEyes", 1.2, 10.5, "laser eyes" },
+                { "IceBlast", 1.8, 3.5, "ice blast" },
+                { "FrigidSmash", 1.2, 2.5, "frigid smash" },
+                { "CrossSlam", 1, 5, "cross slam" },
+                { "SnowballFall", 1.5, 8, "snowball fall" },
+                { "IceWall", 3, 4, "ice wall" },
+                { "RadialBlizzard", 1.5, 3, "radial blizzard" },
+                { "FrostfireBeam", 1.5, 6, "frostfire beam" },
+                { "Breath", 1, 2.5, "breath" },
+                { "Roar", 1, 2, "roar" },
+                { "Wing", 1, 2, "wing attack" },
+                { "Sweep", 1, 2, "sweep" },
+                { "Beam", 1, 2.5, "beam" },
+                { "Meteor", 1.5, 3, "meteor" },
+                { "Aurora", 1, 3, "aurora" },
+                { "Borealis", 1, 3, "borealis" }
+            }
+            local LastAttack, LastDodge = nil, 0
+            while SV.DodgeKlaus and not KillSwitch do
+                local Boss = nil
+                if IsBoss and CurrentMob and CurrentMob.Parent then
+                    Boss = CurrentMob
+                else
+                    for _, Mob in Mobs:GetChildren() do
+                        if IsEventBossName(Mob.Name) then
+                            Boss = Mob
+                            break
+                        end
+                    end
+                end
+                local Properties = Boss and Boss:FindFirstChild("MobProperties")
+                local CurrentAttack = Properties and Properties:FindFirstChild("CurrentAttack")
+                local AttackName = CurrentAttack and CurrentAttack.Value
+                if AttackName and AttackName ~= "" and AttackName ~= LastAttack and time() > LastDodge + 1.5 then
+                    LastAttack = AttackName
+                    local Matched = false
+                    for _, Attack in KnownAttacks do
+                        if string.find(AttackName, Attack[1], 1, true) then
+                            LastDodge = time()
+                            DodgeCurrentAttack(Attack[2], Attack[3], Attack[4])
+                            Matched = true
+                            break
+                        end
+                    end
+                    if not Matched then
+                        -- boss we have no name table for yet, dodge blind rather than eat it
+                        LastDodge = time()
+                        DodgeCurrentAttack(1, 2, AttackName)
+                    end
+                end
+                task.wait(0.15)
+            end
+        end)
+    end)
     local CollectBuffs
     Toggles.CollectBuffToggle:OnChanged(function(ChangedValue)
         if ChangedValue then
@@ -6968,7 +7176,7 @@ Toggles.AutoScriptToggle:OnChanged(function(ChangedValue) -- inject script
         end
         if not SV.AlreadyQueued then
             if EF.Queue then
-                EF.Queue([[loadstring(game:HttpGet("https://raw.githubusercontent.com/Veltrinix/oldobsidianlibrary/main/t"))()]])
+                EF.Queue([[loadstring(game:HttpGet("https://raw.githubusercontent.com/tehmasta/oldobsidianlibrary/main/t"))()]])
             end
         end
     else
@@ -6979,8 +7187,16 @@ end -- for unloaded config tab
 
 SetGlobal("getting mission id")
 if IsDungeon then
-    MissionObjects = Workspace:WaitForChild("MissionObjects", math.huge)
-    ISV.MissionId = WaitForAttribute(Workspace, "MissionId")
+    MissionObjects = Workspace:FindFirstChild("MissionObjects") or Workspace:WaitForChild("MissionObjects", 15)
+    ISV.MissionId = Workspace:GetAttribute("MissionId")
+    local MissionIdStart = os.clock()
+    while not ISV.MissionId and os.clock() - MissionIdStart < 15 do
+        task.wait(0.25)
+        ISV.MissionId = Workspace:GetAttribute("MissionId")
+    end
+    if not ISV.MissionId then
+        print("JDRS: no MissionId found, continuing in forced mode")
+    end
 end 
 
 SetGlobal("nightmare dungeon check")
@@ -7392,8 +7608,8 @@ do
                 end
             end
         end
-        MissionObjects = Workspace:WaitForChild("MissionObjects", math.huge)
-        ISV.MissionId = WaitForAttribute(Workspace, "MissionId")
+        MissionObjects = MissionObjects or Workspace:FindFirstChild("MissionObjects")
+        ISV.MissionId = ISV.MissionId or Workspace:GetAttribute("MissionId")
     end
 end
 
@@ -7542,16 +7758,18 @@ if IsDungeon then
             },
             ["53"] = {}, -- heavenly raid
             ["45"] = {}, -- kraken raid
+            ["17"] = {}, -- north pole / korrupted klaus arena, boss room only
             ["56"] = {
                 { "BackTeleporter" }, { "Teleporter", AutoTouch = true }, { "BossDoorTrigger" }, { "MinibossExit" }
             },
             ["22"] = {} -- fallen throne
         }
 
-        local CurrentDungeon = FindDungeonParts[tostring(ISV.CurrentDungeonID)]
+        local CurrentDungeon = FindDungeonParts[tostring(ISV.CurrentDungeonID or ISV.MissionId)]
         if not CurrentDungeon then
-            SaveErrorToFile("DUNGEON UNSUPPORTED", "an update to the script is required for this dungeon to work", "if this is a new dungeon please wait until I can update the script")
-            return
+            Library:Notify("Unknown dungeon (" ..tostring(ISV.MissionId).. "), running without teleport triggers. The generic sweep will move you through it.", 10)
+            CurrentDungeon = {}
+            SV.GenericTriggers = true
         end
 
         for Index, Parts in CurrentDungeon do
@@ -7615,6 +7833,58 @@ if IsDungeon then
     if not Success then
         SaveErrorToFile("FIND TELEPORT PARTS", Result)
     end
+end
+
+SetGlobal("generic trigger sweep")
+-- only used when the mission id isn't in the table above (new event arenas).
+-- touches trigger/door/portal style parts one at a time, nearest first, and only while nothing is left to kill.
+if IsDungeon and SV.GenericTriggers then
+    task.spawn(function()
+        local SweepKeywords = { "trigger", "portal", "door", "marker", "start", "exit", "gate", "elevator", "ring", "cutscene" }
+        local RecentTouches = {}
+        local Cached = {}
+        local CacheTime = 0
+        while not KillSwitch do
+            if SV.Autofarm and not TempStop and not HoldForRealTime and not CurrentMob and not SV.DodgingAttack then
+                if time() > CacheTime then
+                    Cached = {}
+                    CacheTime = time() + 10
+                    for _, Descendant in Workspace:GetDescendants() do
+                        if Descendant:IsA("BasePart") and Descendant:FindFirstChildOfClass("TouchTransmitter") and not Descendant:IsDescendantOf(Players) then
+                            local LowerName = string.lower(Descendant.Name)
+                            for _, Keyword in SweepKeywords do
+                                if string.find(LowerName, Keyword, 1, true) then
+                                    table.insert(Cached, Descendant)
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+                local Closest, ClosestDistance
+                for _, Part in Cached do
+                    if Part.Parent and not (RecentTouches[Part] and RecentTouches[Part] > time()) then
+                        local Distance = (Part.Position - PlayerRoot.Position).Magnitude
+                        if Distance < 3000 and (not ClosestDistance or Distance < ClosestDistance) then
+                            Closest, ClosestDistance = Part, Distance
+                        end
+                    end
+                end
+                if Closest then
+                    RecentTouches[Closest] = time() + 15
+                    TempStop = true
+                    local TouchUntil = time() + 0.3
+                    while time() < TouchUntil and not KillSwitch do
+                        PlayerRoot.CFrame = CFrame.new(Closest.Position + Vector3.new(0, 5, 0))
+                        TeleportStandPart()
+                        task.wait()
+                    end
+                    TempStop = false
+                end
+            end
+            task.wait(0.5)
+        end
+    end)
 end
 
 --SetGlobal("waiting for character")
