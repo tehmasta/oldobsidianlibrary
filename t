@@ -1,6 +1,7 @@
 -- I know the script isn't very optimized in a lot of areas. I started making this script with zero coding experience and learned as I was making it.
 -- support permanently discontinued as of 11/5/26, but most of the script should still function for a long time unless the devs actually do something. (they never do)
 -- tehmasta fork: event arena support (korrupted klaus / north pole, winterfall + aurora phase), unlisted arena detection, force dungeon override.
+-- 21/12/26: real attack timings for both arenas from decompiles, reindeer mount + throw minigame, in-place north pole re-trigger.
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -524,6 +525,7 @@ local IsWorld = false
 local IsMainMenu = false
 local IsDungeon = false
 local IsTower = false
+local IsEventDungeon = false
 
 -- hard-code event arena places here once you know them, format: ["place id"] = mission id
 -- the print IDs button in the general tab will give you both numbers
@@ -932,7 +934,18 @@ local function IsMissionOver()
 end
 
 SetGlobal("event boss name check")
-local EventBossKeywords = { "boss", "winterfall", "aurora", "borealis", "dragon", "klaus", "santa" }
+local EventAddKeywords = { "bluedragon", "snowraptor", "frostgolem", "ice block", "raptor", "goo", "golem" }
+
+local function IsEventAddName(Name)
+    local LowerName = string.lower(tostring(Name))
+    for _, Keyword in EventAddKeywords do
+        if string.find(LowerName, Keyword, 1, true) then
+            return true
+        end
+    end
+end
+
+local EventBossKeywords = { "boss", "evilsanta", "santa", "klaus", "winterfall", "aurora", "borealis" }
 local function IsEventBossName(Name)
     local LowerName = string.lower(tostring(Name))
     for _, Keyword in EventBossKeywords do
@@ -954,7 +967,8 @@ local function CheckForAvoidMobs()
             if SV.PartyRaidID == 24 then AvoidMobs["CorruptedGreaterTree"] = true end -- World 5
             if SV.PartyRaidID == 25 then AvoidMobs["BOSSKrakenMain"] = true; AvoidMobs["DavyJones"] = true; AvoidMobs["Nautilus"] = true; AvoidMobs["PirateCrab"] = true end -- World 6
             if SV.PartyRaidID == 26 then AvoidMobs["HadesCerberus"] = true; AvoidMobs["SentryOfCerberus"] = true; AvoidMobs["MinotaurDungeonBoss"] = true end -- World 7
-            if SV.PartyRaidID == 28 then AvoidMobs["BOSSEvilSanta"] = true end -- North Pole
+            if SV.PartyRaidID == 28 or ISV.MissionId == 17 then AvoidMobs["BOSSEvilSanta"] = true
+            AvoidMobs["EVENTBOSSWinterfallIceDragon"] = true end -- North Pole
             if SV.PartyRaidID == 32 then AvoidMobs["RustyCommander"] = true; AvoidMobs["AetherKing"] = true end -- World 9
             if SV.PartyRaidID == 41 then AvoidMobs["MiniBossCrystalWeaver"] = true; AvoidMobs["DungeonBOSSCrystalWolf"] = true; AvoidMobs["BOSSKandrix"] = true end -- World 10
             if SV.PartyRaidID == 44 then AvoidMobs["EVENTBOSSVane"] = true; AvoidMobs["BOSSDarkriseDarkDragon"] = true end -- Vane's Lair
@@ -966,7 +980,32 @@ local function CheckForAvoidMobs()
             end
             if IsEventDungeon then
                 for _, Mob in Mobs:GetChildren() do
-                    if IsEventBossName(Mob.Name) then
+                    if IsEventAddName(Mob.Name) then
+                                if SV.CanRequire then
+                                    if not ISV.MobTable[Mob] then
+                                        local HP = Mob:FindFirstChild("HealthProperties")
+                                        HP = HP and HP:FindFirstChild("Health")
+                                        if not HP or HP.Value > 0 then
+                                            ISV.MobTable[Mob] = {Priority = true}
+                                            IsAliveMobs += 1
+                                        end
+                                    end
+                                else
+                                    AvoidMobs[Mob.Name] = true
+                                end
+                            end
+                            if IsEventBossName(Mob.Name) then
+                                if SV.CanRequire then
+                                    if not ISV.MobTable[Mob] then
+                                        local BossHP = Mob:FindFirstChild("HealthProperties")
+                                        BossHP = BossHP and BossHP:FindFirstChild("Health")
+                                        if not BossHP or BossHP.Value > 0 then
+                                            SV.EventBossSeen = true
+                                        end
+                                    end
+                                end
+                            end
+                            if IsEventBossName(Mob.Name) then
                         AvoidMobs[Mob.Name] = true
                     end
                 end
@@ -1710,6 +1749,24 @@ local function RestartDungeon(RestartBypass)
     task.wait(SV.RestartDungeonDelay)
     if IsTower then
         Difficulty = nil
+    end
+    if IsEventDungeon then
+        if ISV.MissionId == 17 then
+            local Entry
+            for _ = 1, 40 do
+                Entry = FindPart(Workspace.MissionObjects, { "ArenaEntry1" })
+                if Entry then
+                    break
+                end
+                task.wait(0.1)
+            end
+            if Entry then
+                PlayerRoot.CFrame = Entry.CFrame + Vector3.new(0, 3, 0)
+                return
+            end
+        end
+        ReplayDungeonLoop(ISV.MissionId, 1)
+        return
     end
     if GetLives() == 0 then
         ReplayDungeonLoop(ISV.MissionId, Difficulty)
@@ -2556,6 +2613,130 @@ local function DodgeCurrentAttack(DelayBeforeDodge, DodgeLength, AttackName, Adj
     end)
     if not Success then
         SaveErrorToFile("DODGING ATTACK", Result)
+    end
+end
+
+SetGlobal("dodge attack")
+local function DodgeAttack(Mode, Delay, Length, AttackName, Boss)
+    local Success, Result = pcall(function()
+        if EventOverride then
+            return
+        end
+        SV.DodgingAttack = true
+        if Mode ~= "none" and SV.SafeKillaura then
+            CanTarget = false
+        end
+        if Delay > 0 then
+            task.wait(Delay)
+        end
+        Library:Notify("Dodging: "..AttackName, math.min(Length, 6))
+        local EndTime = time() + Length
+        local BossPart = Boss and Boss.Parent and (Boss:FindFirstChild("Collider") or Boss.PrimaryPart)
+
+        if Mode == "up" then
+            local Target = Vector3.new(PlayerRoot.Position.X, PlayerRoot.Position.Y + 250, PlayerRoot.Position.Z)
+            while time() < EndTime and not EventOverride do
+                TempStop = true
+                PlayerRoot.CFrame = CFrame.new(Target)
+                TeleportStandPart()
+                task.wait()
+            end
+
+        elseif Mode == "strafe" then
+            local Step = 1
+            while time() < EndTime and not EventOverride do
+                TempStop = true
+                local Centre = BossPart and BossPart.Position or PlayerRoot.Position
+                local Offset = PlayerRoot.Position - Centre
+                Offset = Vector3.new(Offset.X, 0, Offset.Z)
+                if Offset.Magnitude < 1 then
+                    Offset = Vector3.new(14, 0, 0)
+                end
+                Offset = Offset.Unit * 14
+                local Angle = (math.pi / 9) * Step
+                local Rotated = Vector3.new(
+                    Offset.X * math.cos(Angle) - Offset.Z * math.sin(Angle),
+                    0,
+                    Offset.X * math.sin(Angle) + Offset.Z * math.cos(Angle)
+                )
+                PlayerRoot.CFrame = CFrame.new(Centre + Rotated + Vector3.new(0, 3, 0))
+                TeleportStandPart()
+                task.wait(0.12)
+            end
+
+        elseif Mode == "wall" then
+            local Target
+            local SearchUntil = time() + 8
+            repeat
+                local Best, BestDistance
+                for _, Model in Workspace:GetChildren() do
+                    if Model:IsA("Model") and string.find(string.lower(Model.Name), "icewall", 1, true) then
+                        local Ring = Model:FindFirstChild("Ring", true)
+                        if Ring then
+                            local Distance = (Ring.Position - PlayerRoot.Position).Magnitude
+                            if not BestDistance or Distance < BestDistance then
+                                Best, BestDistance = Ring, Distance
+                            end
+                        end
+                    end
+                end
+                Target = Best
+                task.wait(0.25)
+            until Target or time() > SearchUntil
+            while time() < EndTime and not EventOverride do
+                TempStop = true
+                if Target and Target.Parent then
+                    PlayerRoot.CFrame = CFrame.new(Target.Position + Vector3.new(0, 3, 0))
+                end
+                TeleportStandPart()
+                task.wait()
+            end
+
+        elseif Mode == "present" then
+            local Target
+            local SearchUntil = time() + 4
+            repeat
+                local Best, BestDistance
+                for _, Model in Workspace:GetChildren() do
+                    if string.find(string.lower(Model.Name), "presentbuff", 1, true) then
+                        local Part = Model:FindFirstChildWhichIsA("BasePart", true)
+                        if Part then
+                            local Distance = (Part.Position - PlayerRoot.Position).Magnitude
+                            if not BestDistance or Distance < BestDistance then
+                                Best, BestDistance = Part, Distance
+                            end
+                        end
+                    end
+                end
+                Target = Best
+                task.wait(0.2)
+            until Target or time() > SearchUntil
+            if not Target then
+                local Up = Vector3.new(PlayerRoot.Position.X, PlayerRoot.Position.Y + 250, PlayerRoot.Position.Z)
+                while time() < EndTime and not EventOverride do
+                    TempStop = true
+                    PlayerRoot.CFrame = CFrame.new(Up)
+                    TeleportStandPart()
+                    task.wait()
+                end
+            else
+                while time() < EndTime and not EventOverride do
+                    TempStop = true
+                    if Target.Parent then
+                        PlayerRoot.CFrame = CFrame.new(Target.Position + Vector3.new(0, 3, 0))
+                    end
+                    TeleportStandPart()
+                    task.wait()
+                end
+            end
+        end
+
+        TempStop = false
+        CanTarget = true
+        SV.DodgingAttack = nil
+    end)
+    if not Success then
+        SaveErrorToFile("DODGE ATTACK", Result)
     end
 end
 
@@ -3413,6 +3594,345 @@ local RightTab = EventTab:AddRightTabbox("Right Tabbox")
     local FourthTab = RightTab:AddTab("Battlepass")
     local FifthTab = RightTab:AddTab("Extra")
 
+local function GetHumanoid()
+    local Character = LocalPlayer.Character
+    return Character and Character:FindFirstChildOfClass("Humanoid")
+end
+
+SetGlobal("find my reindeer")
+local function FindMyReindeer()
+    local Best, BestScore
+    for _, Descendant in Workspace:GetDescendants() do
+        if Descendant:IsA("Model") and string.find(string.lower(Descendant.Name), "reindeer", 1, true) then
+            local Score = 0
+            for _, Value in Descendant:GetAttributes() do
+                if tostring(Value) == tostring(PlayerID) or tostring(Value) == PlayerName then
+                    Score += 10
+                end
+            end
+            for _, Child in Descendant:GetDescendants() do
+                if Child:IsA("TextLabel") and string.find(Child.Text, PlayerName, 1, true) then
+                    Score += 10
+                elseif Child:IsA("Highlight") then
+                    Score += 5
+                end
+            end
+            Score -= (Descendant:GetPivot().Position - PlayerRoot.Position).Magnitude / 1000
+            if not BestScore or Score > BestScore then
+                Best, BestScore = Descendant, Score
+            end
+        end
+    end
+    return Best
+end
+
+local function MountReindeer()
+    local Reindeer = FindMyReindeer()
+    if not Reindeer then
+        return false
+    end
+    local Deadline = time() + 4
+    while time() < Deadline do
+        local Humanoid = GetHumanoid()
+        if Humanoid and Humanoid.SeatPart then
+            return true
+        end
+        PlayerRoot.CFrame = Reindeer:GetPivot() + Vector3.new(0, 3, 0)
+        task.wait()
+    end
+    return false
+end
+
+local function PressInput(Gui)
+    if mouse1click then
+        pcall(mouse1click)
+        return true
+    elseif keyclick then
+        pcall(keyclick, 0x2A)
+        return true
+    end
+    if Gui then
+        for _, Descendant in Gui:GetDescendants() do
+            if Descendant:IsA("GuiButton") then
+                pcall(function()
+                    Descendant.MouseButton1Down:Fire()
+                    Descendant.MouseButton1Click:Fire()
+                    Descendant.MouseButton1Up:Fire()
+                end)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local IgnoredGuis = { "hud", "main", "menu", "joystick", "crosshair", "chat", "topbar", "coregui", "notification" }
+
+local function IsMinigameGui(Gui)
+    if not Gui:IsA("ScreenGui") or not Gui.Enabled then
+        return false
+    end
+    local Lower = string.lower(Gui.Name)
+    for _, Word in IgnoredGuis do
+        if string.find(Lower, Word, 1, true) then
+            return false
+        end
+    end
+    local Count = 0
+    for _, Descendant in Gui:GetDescendants() do
+        if (Descendant:IsA("ImageLabel") or Descendant:IsA("Frame")) and Descendant.Visible and Descendant.AbsoluteSize.X > 40 then
+            Count += 1
+            if Count >= 2 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function WaitForMinigame(Timeout)
+    local Deadline = time() + Timeout
+    while time() < Deadline do
+        for _, Gui in PlayerGui:GetChildren() do
+            if IsMinigameGui(Gui) then
+                return Gui
+            end
+        end
+        task.wait(0.05)
+    end
+    return nil
+end
+
+local function AbsoluteRadius(Element)
+    local Size = Element.AbsoluteSize
+    return math.min(Size.X, Size.Y) / 2
+end
+
+local function PressMinigame(Gui, Tolerance)
+    local Candidates = {}
+    for _, Descendant in Gui:GetDescendants() do
+        if (Descendant:IsA("ImageLabel") or Descendant:IsA("Frame")) and Descendant.Visible and Descendant.AbsoluteSize.X > 40 then
+            table.insert(Candidates, Descendant)
+        end
+    end
+    if #Candidates < 2 then
+        return false
+    end
+    local Sampled = {}
+    for _, Element in Candidates do
+        Sampled[Element] = AbsoluteRadius(Element)
+    end
+    task.wait(0.12)
+    local Mover, Fastest
+    for _, Element in Candidates do
+        if Element.Parent then
+            local Change = math.abs(AbsoluteRadius(Element) - Sampled[Element])
+            if Change > 0.5 and (not Fastest or Change > Fastest) then
+                Mover, Fastest = Element, Change
+            end
+        end
+    end
+    if not Mover then
+        return false
+    end
+    local Target, BestDistance
+    for _, Element in Candidates do
+        if Element ~= Mover and Element.Parent then
+            local Distance = math.abs(AbsoluteRadius(Element) - AbsoluteRadius(Mover))
+            if not BestDistance or Distance < BestDistance then
+                Target, BestDistance = Element, Distance
+            end
+        end
+    end
+    if not Target then
+        return false
+    end
+    local TargetRadius = AbsoluteRadius(Target)
+    local PreviousRadius = AbsoluteRadius(Mover)
+    local PreviousTime = os.clock()
+    local Deadline = time() + 8
+    while time() < Deadline and Gui.Enabled and Mover.Parent do
+        local Radius = AbsoluteRadius(Mover)
+        local Now = os.clock()
+        local Elapsed = Now - PreviousTime
+        if Elapsed > 0 then
+            local Rate = (Radius - PreviousRadius) / Elapsed
+            if math.abs(Rate) > 0.001 then
+                local TimeToHit = (TargetRadius - Radius) / Rate
+                if TimeToHit <= 0.03 and TimeToHit >= -0.15 then
+                    PressInput(Gui)
+                    return true
+                end
+            end
+            if math.abs(Radius - TargetRadius) <= (Tolerance or 2) then
+                PressInput(Gui)
+                return true
+            end
+            PreviousRadius = Radius
+            PreviousTime = Now
+        end
+        task.wait()
+    end
+    return false
+end
+
+local PresentToggle = FirstTab:AddToggle("CollectPresentToggle", {
+    Text = "Collect green presents",
+    Default = false,
+    Tooltip = "Klaus arena. Touches presents that are clearly green for the Christmas Magic buff. Insane mode spawns fakes, so leave it off there."
+})
+
+PresentToggle:OnChanged(function(ChangedValue)
+    if not ChangedValue then
+        SV.CollectPresents = nil
+        return
+    end
+    SV.CollectPresents = true
+    task.spawn(function()
+        while SV.CollectPresents and not KillSwitch do
+            if SV.Autofarm and not SV.DodgingAttack then
+                local Touched = 0
+                for _, Part in Workspace:GetDescendants() do
+                    if Touched >= 3 then
+                        break
+                    end
+                    if Part:IsA("BasePart") and Part.Parent then
+                        local LowerName = string.lower(Part.Name)
+                        if string.find(LowerName, "present", 1, true) or string.find(LowerName, "gift", 1, true) then
+                            local Colour = Part.Color
+                            if Colour.G > Colour.R + 0.05 and Colour.G > Colour.B + 0.05 then
+                                Touched += 1
+                                TempStop = true
+                                local TouchUntil = time() + 0.25
+                                while time() < TouchUntil do
+                                    PlayerRoot.CFrame = CFrame.new(Part.Position)
+                                    TeleportStandPart()
+                                    task.wait()
+                                end
+                                TempStop = false
+                            end
+                        end
+                    end
+                end
+            end
+            task.wait(1)
+        end
+    end)
+end)
+
+local ReindeerToggle = FirstTab:AddToggle("ReindeerToggle", {
+    Text = "Ride reindeer and throw presents",
+    Default = false,
+    Tooltip = "Klaus arena. Touches your reindeer to mount, then times the throw minigame automatically until the boss dies. Freezes the farm loop while mounted because the mount flies itself."
+})
+
+ReindeerToggle:OnChanged(function(ChangedValue)
+    if not ChangedValue then
+        SV.Riding = nil
+        TempStop = false
+        return
+    end
+    SV.Riding = true
+    task.spawn(function()
+        while SV.Riding and not KillSwitch do
+            local Humanoid = GetHumanoid()
+            if Humanoid and Humanoid.SeatPart then
+                TempStop = true
+                local Gui = WaitForMinigame(10)
+                if Gui then
+                    PressMinigame(Gui, 2)
+                    local CloseDeadline = time() + 2
+                    while time() < CloseDeadline and IsMinigameGui(Gui) do
+                        task.wait(0.05)
+                    end
+                end
+            else
+                TempStop = false
+                if MountReindeer() then
+                    Library:Notify("Mounted", 3)
+                else
+                    task.wait(0.5)
+                end
+            end
+        end
+        TempStop = false
+    end)
+end)
+
+FirstTab:AddButton({
+    Text = "dump reindeer",
+    Tooltip = "Klaus arena, before the fight. Prints reindeer models, prompts, seats and sizes.",
+    Func = function()
+        local Found = 0
+        for _, Descendant in Workspace:GetDescendants() do
+            if Descendant:IsA("Model") and string.find(string.lower(Descendant.Name), "reindeer", 1, true) then
+                Found += 1
+                print("JDRS REINDEER:", Descendant:GetFullName())
+                for _, Child in Descendant:GetDescendants() do
+                    print("   ", Child.ClassName, Child.Name, Child:GetFullName())
+                    if Child:IsA("ProximityPrompt") then
+                        print("      ActionText =", Child.ActionText, "HoldDuration =", Child.HoldDuration)
+                    elseif Child:IsA("BasePart") then
+                        print("      size =", Child.Size)
+                    end
+                end
+            end
+        end
+        Library:Notify(tostring(Found).." reindeer found, check console", 8)
+    end
+})
+
+FirstTab:AddButton({
+    Text = "dump throw ui",
+    Tooltip = "Open the throw minigame by hand, then press this. Prints every visible gui element and its size.",
+    Func = function()
+        for _, Gui in PlayerGui:GetChildren() do
+            if Gui:IsA("ScreenGui") and Gui.Enabled then
+                print("JDRS GUI:", Gui.Name)
+                for _, Descendant in Gui:GetDescendants() do
+                    print("   ", Descendant.ClassName, Descendant.Name, Descendant.AbsoluteSize, Descendant.AbsolutePosition)
+                end
+            end
+        end
+        Library:Notify("Gui dumped, check console", 6)
+    end
+})
+
+FirstTab:AddButton({
+    Text = "log boss attack names",
+    Tooltip = "Prints every CurrentAttack value the event boss uses for 2 minutes. Run through a whole fight, especially the Aurora phase.",
+    Func = function()
+        local Boss
+        for _, Mob in Mobs:GetChildren() do
+            if IsEventBossName(Mob.Name) then
+                Boss = Mob
+                break
+            end
+        end
+        if not Boss then
+            Library:Notify("No event boss in Mobs", 5)
+            return
+        end
+        local Properties = Boss:FindFirstChild("MobProperties")
+        local CurrentAttack = Properties and Properties:FindFirstChild("CurrentAttack")
+        if not CurrentAttack then
+            Library:Notify("Boss has no MobProperties.CurrentAttack", 5)
+            return
+        end
+        local Logged = {}
+        local Connection = CurrentAttack.Changed:Connect(function(Value)
+            if Value ~= "" and not Logged[Value] then
+                Logged[Value] = true
+                print("JDRS ATTACK:", Value)
+            end
+        end)
+        task.delay(120, function()
+            Connection:Disconnect()
+        end)
+        Library:Notify("Logging attack names for 2 minutes", 5)
+    end
+})
+
 FirstTab:AddToggle("CollectBuffToggle", {
     Text = "Collect selected buffs",
     Default = false,
@@ -3452,7 +3972,8 @@ SecondTab:AddDropdown("EventBossDropdown", {
         KRAKEN_KILLS_ = "Kraken",
         VANE_KILLS_ = "Vane",
         FALLENKING_KILLS_ = "Fallen King",
-        SANTA_KILLS_ = "Korrupted Klaus"
+        EvilSantaKills_ = "Korrupted Klaus",
+        WinterfallKills_ = "Winterfall"
     },
     Multi = false,
     AllowNull = false,
@@ -6086,7 +6607,35 @@ if IsDungeon then
         end
         SV.DodgeKlaus = true
         task.spawn(function()
-            local KnownAttacks = {
+            local KlausAttacks = {
+                { "IceBeam", 0.15, 4.5, "ice beam", "strafe" },
+                { "Stomp", 6.4, 2.2, "stomp", "up" },
+                { "Kick", 2.6, 1.4, "kick", "up" },
+                { "MegaIceWall", 1.2, 4, "mega ice wall", "wall" },
+                { "BlizzardCircle", 1.6, 6.5, "blizzard circle", "up" },
+                { "BlizzardFall", 4.4, 7, "blizzard fall", "strafe" },
+                { "Throw", 2.6, 3, "present throw", "present" },
+                { "GigaKlausX3", 8, 10, "giga klaus x3", "up" },
+                { "KlausGigaLaser", 11, 11, "giga laser", "up" },
+                { "GigaKlaus", 8, 6, "giga klaus", "up" },
+                { "PhaseChange", 0, 0, "phase change", "none" },
+                { "WhileFrozenAOE", 0, 0, "frozen aoe", "none" }
+            }
+
+            local WinterfallAttacks = {
+                { "CrystalPulse", 2, 12, "crystal pulse", "up" },
+                { "Winterfall", 17.4, 1.6, "winterfall shields", "wall" },
+                { "IceBeam", 12.4, 7, "ice beam", "up" },
+                { "FrostMeteors", 1, 6.4, "frost meteors", "strafe" },
+                { "Ultimate", 3.4, 2.6, "ultimate cone", "up" },
+                { "DownwardIceFire", 2.9, 1.6, "downward ice fire", "up" },
+                { "TailWhip", 3.4, 3.4, "tail whip", "up" },
+                { "IceScratch", 2.4, 2, "ice scratch", "strafe" },
+                { "Bite", 1.2, 1.1, "bite", "up" }
+            }
+
+            local KnownAttacks = (ISV.MissionId == 17) and KlausAttacks or WinterfallAttacks
+            local _UnusedKnownAttacks = {
                 { "LaserEyes", 1.2, 10.5, "laser eyes" },
                 { "IceBlast", 1.8, 3.5, "ice blast" },
                 { "FrigidSmash", 1.2, 2.5, "frigid smash" },
@@ -6126,7 +6675,7 @@ if IsDungeon then
                     for _, Attack in KnownAttacks do
                         if string.find(AttackName, Attack[1], 1, true) then
                             LastDodge = time()
-                            DodgeCurrentAttack(Attack[2], Attack[3], Attack[4])
+                            DodgeAttack(Attack[5] or "up", Attack[2], Attack[3], Attack[4], Boss)
                             Matched = true
                             break
                         end
@@ -6134,7 +6683,7 @@ if IsDungeon then
                     if not Matched then
                         -- boss we have no name table for yet, dodge blind rather than eat it
                         LastDodge = time()
-                        DodgeCurrentAttack(1, 2, AttackName)
+                        DodgeAttack("up", 1, 6, AttackName, Boss)
                     end
                 end
                 task.wait(0.15)
@@ -7758,7 +8307,10 @@ if IsDungeon then
             },
             ["53"] = {}, -- heavenly raid
             ["45"] = {}, -- kraken raid
-            ["17"] = {}, -- north pole / korrupted klaus arena, boss room only
+            ["17"] = {
+        { "ArenaEntry1" },
+        { "BossSpawn", DescendantCheck = true }
+    }, -- north pole / korrupted klaus arena, boss room only
             ["56"] = {
                 { "BackTeleporter" }, { "Teleporter", AutoTouch = true }, { "BossDoorTrigger" }, { "MinibossExit" }
             },
@@ -7845,7 +8397,7 @@ if IsDungeon and SV.GenericTriggers then
         local Cached = {}
         local CacheTime = 0
         while not KillSwitch do
-            if SV.Autofarm and not TempStop and not HoldForRealTime and not CurrentMob and not SV.DodgingAttack then
+            if SV.Autofarm and not TempStop and not HoldForRealTime and not CurrentMob and not SV.DodgingAttack and not SV.EventBossSeen and not (SV.EventPhaseChange and SV.EventPhaseChange > time()) then
                 if time() > CacheTime then
                     Cached = {}
                     CacheTime = time() + 10
@@ -8128,7 +8680,7 @@ function CleanUpScript()
     EquipInProgress, MobRotationSpeed, DelayPetAttacks, IsAliveMobs, DiscordPingType,
     TeleportMob, StuckDelay, DelayAttacks, IsBoss, EventOverride,
     CanTarget, PingMultiplie, StringPlaceID, IsWorld, IsMainMenu,
-    IsDungeon, IsTower, SaveScriptToFiles, AvoidMobs, TeleportParts,
+    IsDungeon, IsTower, IsEventDungeon, SaveScriptToFiles, AvoidMobs, TeleportParts,
     FormatNumber, FormatDecimal, GetPercentage, SecondsToString, IsMissionOver,
     CheckForAvoidMobs, CheckPlayerPing, MobScanner, PingOnceUnlocked, PingForCap,
     GetDifficulty, GetLives, PartyLeaderCheck, ReplayDungeonLoop, RejoinLastDungeon,
